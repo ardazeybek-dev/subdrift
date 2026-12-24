@@ -25,3 +25,6 @@ coverage/
 # Local scratch output
 out/
 *.report.html
+
+# Written by `subdrift demo`
+subdrift-demo/
