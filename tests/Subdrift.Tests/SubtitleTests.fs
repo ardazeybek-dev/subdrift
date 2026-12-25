@@ -122,3 +122,16 @@ let ``an arrow in the text is text, a broken timing line is an error`` () =
     let text = "1\n00:00:01,000 --> 00:00:02,000\nLine\nA --> B\n"
     Assert.Equal("Line\nA --> B", (parseSrt text).Head.Text)
     Assert.Throws<SubtitleParseError>(fun () -> parseSrt "1\n00:0x:01 --> 00:00:02,000\nHi\n" |> ignore) |> ignore
+
+[<Fact>]
+let ``an impossible timestamp is a parse error`` () =
+    Assert.Throws<SubtitleParseError>(fun () ->
+        parseSrt "1\n99999999999:00:01,000 --> 99999999999:00:02,000\nx\n" |> ignore)
+    |> ignore
+
+[<Fact>]
+let ``an unknown fallback encoding is reported by name`` () =
+    let e =
+        Assert.Throws<SubtitleParseError>(fun () -> decode "no-such-encoding" [| 0xE7uy |] |> ignore)
+
+    Assert.Contains("no-such-encoding", e.ToString())

@@ -86,9 +86,9 @@ subdrift demo  [directory]                        generate and repair a sample
 | --- | --- | --- |
 | `-o, --output <file>` | `<name>.synced.<ext>` | Output path. The extension picks SRT or VTT |
 | `-r, --report <file>` | – | Write the interactive HTML report |
-| `--max-offset <s>` | `120` | Largest constant offset to search |
+| `--max-offset <s>` | `120` | Largest constant offset to search, up to 3600 |
 | `--split-penalty <s>` | `6` | Cost of one scene jump, in seconds of matched speech |
-| `--max-split <s>` | `60` | Largest extra shift one scene may get |
+| `--max-split <s>` | `60` | Largest extra shift one scene may get, up to 600 |
 | `--vad-threshold <x>` | `0.35` | Speech threshold, 0 = noise floor, 1 = loud speech |
 | `--encoding <name>` | `windows-1252` | Fallback for non-UTF-8 input, e.g. `windows-1254` |
 | `--no-framerate` | | Search a constant offset only |
@@ -161,11 +161,11 @@ subdrift/
 
 ```bash
 dotnet build
-dotnet test                      # 19 tests, ~10 s
+dotnet test                      # 34 tests, ~10 s
 dotnet run --project src/Subdrift.Cli -- demo out
 ```
 
-CI builds and tests on Linux, Windows and macOS. A separate job encodes the demo audio to Opus with ffmpeg and checks that alignment through the ffmpeg path reaches more than 90 % coverage.
+CI builds and tests on Linux, Windows and macOS. A separate job encodes the demo audio to Opus with ffmpeg and checks that alignment through the ffmpeg path reaches more than 90 % coverage, and that an audio track starting 2 s into the video keeps its delay.
 
 ## ⚠️ Gotchas
 

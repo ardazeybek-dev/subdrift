@@ -191,6 +191,11 @@ let private contenderMargin = 0.02
 /// Runs the whole pipeline: global alignment, then optional piecewise refinement.
 let align (opts: Options) (reference: Activity) (cues: Cue list) : Result =
     let cues = cues |> List.sortBy (fun c -> c.Start)
+
+    // Shorter than a frame is nothing to correlate: the score would be 0 / 0.
+    if not (cues |> List.exists (fun c -> toFrame c.End > toFrame c.Start)) then
+        raise (SubtitleParseError "every cue ends when it starts: there is no timing to align")
+
     let ranked = globalAlign opts reference cues
     let best = fst ranked.Head
 

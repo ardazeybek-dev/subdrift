@@ -47,12 +47,17 @@ let private parseArgs (args: string list) =
             [ "-o"; "--output"; "-r"; "--report"; "--max-offset"; "--split-penalty"
               "--max-split"; "--vad-threshold"; "--encoding" ]
 
+    let switches = set [ "--no-framerate"; "--no-split"; "--json" ]
+
     let rec go args pos flags =
         match args with
         | [] -> List.rev pos, flags
         | f :: v :: rest when valued.Contains f -> go rest pos (Map.add f v flags)
         | f :: _ when valued.Contains f -> raise (UsageError $"{f} needs a value")
-        | f :: rest when f.StartsWith "--" -> go rest pos (Map.add f "" flags)
+        | f :: rest when switches.Contains f -> go rest pos (Map.add f "" flags)
+        // "-2.5" is a number for `shift`, not an option.
+        | f :: _ when f.StartsWith "--" || (f.Length > 1 && f[0] = '-' && Char.IsAsciiLetter f[1]) ->
+            raise (UsageError $"unknown option '{f}'")
         | p :: rest -> go rest (p :: pos) flags
 
     go args [] Map.empty
@@ -67,6 +72,17 @@ let private defaultOutput (path: string) =
 let private requireFile (path: string) =
     if not (File.Exists path) then
         raise (UsageError $"file not found: {path}")
+
+/// A shift can push every cue before 0:00: say so instead of writing an empty file.
+let private requireCues (cues: Cue list) =
+    if cues.IsEmpty then
+        failwith "nothing written: every cue would end before 0:00"
+
+let private droppedRow (before: Cue list) (after: Cue list) =
+    let dropped = before.Length - after.Length
+
+    if dropped > 0 then
+        Term.row "dropped" (Term.yellow (sprintf "%d cue%s before 0:00" dropped (if dropped > 1 then "s" else "")))
 
 // ------------------------------------------------------------------ sync
 
@@ -110,6 +126,7 @@ let runSync (req: SyncRequest) =
 
     let result = Align.align req.Options activity doc.Cues
     Term.step "aligned" $"{sw.ElapsedMilliseconds} ms"
+    requireCues result.Aligned
     Subtitle.saveFrom doc req.Output result.Aligned
 
     req.Report
@@ -131,6 +148,7 @@ let runSync (req: SyncRequest) =
                offset = result.Offset
                scale = result.Scale
                framerate = result.ScaleLabel
+               dropped = doc.Cues.Length - result.Aligned.Length
                coverageBefore = result.CoverageBefore
                coverageAfter = result.CoverageAfter
                segments =
@@ -163,6 +181,7 @@ let runSync (req: SyncRequest) =
 
         Term.row "on speech before" (sprintf "%s %5.1f%%" (Term.bar 24 result.CoverageBefore) (100.0 * result.CoverageBefore))
         Term.row "on speech after" (sprintf "%s %5.1f%%" (Term.bar 24 result.CoverageAfter) (100.0 * result.CoverageAfter))
+        droppedRow doc.Cues result.Aligned
         printfn ""
         Term.row "written" (Term.teal req.Output)
         req.Report |> Option.iter (fun p -> Term.row "report" (Term.teal p))
@@ -173,8 +192,8 @@ let runSync (req: SyncRequest) =
 let private syncCommand (settings: Settings) (pos: string list) (flags: Map<string, string>) =
     match pos with
     | [ sub; reference ] ->
-        let num names fallback =
-            flag flags names |> Option.map (parseFloat names.Head) |> Option.defaultValue fallback
+        let num parse names fallback =
+            flag flags names |> Option.map (parse (List.head names)) |> Option.defaultValue fallback
 
         let settings =
             { settings with
@@ -186,14 +205,14 @@ let private syncCommand (settings: Settings) (pos: string list) (flags: Map<stri
               Output = flag flags [ "-o"; "--output" ] |> Option.defaultValue (defaultOutput sub)
               Report = flag flags [ "-r"; "--report" ]
               Options =
-                { MaxOffset = num [ "--max-offset" ] settings.MaxOffset
+                { MaxOffset = num parseMaxOffset [ "--max-offset" ] settings.MaxOffset
                   Framerate = not (flags.ContainsKey "--no-framerate")
                   Split = not (flags.ContainsKey "--no-split")
-                  SplitPenalty = num [ "--split-penalty" ] settings.SplitPenalty
-                  MaxSplit = num [ "--max-split" ] settings.MaxSplit }
+                  SplitPenalty = num parseSplitPenalty [ "--split-penalty" ] settings.SplitPenalty
+                  MaxSplit = num parseMaxSplit [ "--max-split" ] settings.MaxSplit }
               Vad =
                 { Audio.defaultVad with
-                    Threshold = num [ "--vad-threshold" ] settings.VadThreshold }
+                    Threshold = num parseVadThreshold [ "--vad-threshold" ] settings.VadThreshold }
               Settings = settings
               Json = flags.ContainsKey "--json" }
     | _ -> raise (UsageError "sync needs <subtitle> and <reference>")
@@ -207,8 +226,11 @@ let private shiftCommand (settings: Settings) (pos: string list) (flags: Map<str
         let by = parseFloat "seconds" seconds
         let doc = load settings.FallbackEncoding sub
         let out = flag flags [ "-o"; "--output" ] |> Option.defaultValue (defaultOutput sub)
-        saveFrom doc out (doc.Cues |> transform 1.0 by |> sanitize doc.Cues)
+        let shifted = doc.Cues |> transform 1.0 by |> sanitize doc.Cues
+        requireCues shifted
+        saveFrom doc out shifted
         Term.row "shifted" (Term.signed by)
+        droppedRow doc.Cues shifted
         Term.row "written" (Term.teal out)
     | _ -> raise (UsageError "shift needs <subtitle> and <seconds>")
 
@@ -297,6 +319,9 @@ let main argv =
         | [ "--version" ] ->
             printfn "subdrift %s" version
             0
+        | _ :: rest when rest |> List.exists (fun a -> a = "-h" || a = "--help") ->
+            printf "%s" usage
+            0
         | cmd :: rest ->
             let pos, flags = parseArgs rest
 
@@ -320,7 +345,8 @@ let main argv =
     | Audio.AudioError msg ->
         Term.error msg
         2
-    | :? IOException as e ->
+    | :? IOException
+    | :? UnauthorizedAccessException as e ->
         Term.error e.Message
         2
     | Failure msg ->

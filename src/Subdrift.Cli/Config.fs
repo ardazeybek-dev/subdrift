@@ -40,18 +40,29 @@ let private env (name: string) =
 
 let parseFloat (name: string) (value: string) =
     match Double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture) with
-    | true, v -> v
+    | true, v when Double.IsFinite v -> v
     | _ -> failwith $"{name} must be a number, got '{value}'"
 
-let private envFloat name fallback =
-    env name |> Option.map (parseFloat name) |> Option.defaultValue fallback
+let parseWithin (low: float) (high: float) (name: string) (value: string) =
+    let v = parseFloat name value
+    if v < low || v > high then failwith $"{name} must be between {low} and {high}, got '{value}'"
+    v
+
+// The search space, and with it the memory, grows with these.
+let parseMaxOffset = parseWithin 0.0 3600.0
+let parseMaxSplit = parseWithin 0.0 600.0
+let parseSplitPenalty = parseWithin 0.0 1e6
+let parseVadThreshold = parseWithin 0.0 1.0
+
+let private envFloat parse name fallback =
+    env name |> Option.map (parse name) |> Option.defaultValue fallback
 
 /// Reads every SUBDRIFT_* variable (after .env has been loaded).
 let fromEnvironment () =
     { Ffmpeg = env "SUBDRIFT_FFMPEG" |> Option.defaultValue "ffmpeg"
       FallbackEncoding = env "SUBDRIFT_FALLBACK_ENCODING" |> Option.defaultValue "windows-1252"
-      MaxOffset = envFloat "SUBDRIFT_MAX_OFFSET" 120.0
-      SplitPenalty = envFloat "SUBDRIFT_SPLIT_PENALTY" 6.0
-      MaxSplit = envFloat "SUBDRIFT_MAX_SPLIT" 60.0
-      VadThreshold = envFloat "SUBDRIFT_VAD_THRESHOLD" 0.35
+      MaxOffset = envFloat parseMaxOffset "SUBDRIFT_MAX_OFFSET" 120.0
+      SplitPenalty = envFloat parseSplitPenalty "SUBDRIFT_SPLIT_PENALTY" 6.0
+      MaxSplit = envFloat parseMaxSplit "SUBDRIFT_MAX_SPLIT" 60.0
+      VadThreshold = envFloat parseVadThreshold "SUBDRIFT_VAD_THRESHOLD" 0.35
       NoColor = (env "NO_COLOR").IsSome || Console.IsOutputRedirected }

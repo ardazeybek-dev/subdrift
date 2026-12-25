@@ -107,9 +107,15 @@ let private parseCues (text: string) : Cue list =
                 let hasId = next - 1 > ti && (isNumber lines[next - 1] || (not (blank (next - 1)) && blank (next - 2)))
                 if hasId then next - 1 else next
 
+        let time (group: string) =
+            try
+                parseTimestamp m.Groups[group].Value
+            with :? OverflowException ->
+                raise (SubtitleParseError $"bad timing line '{lines[ti]}'")
+
         { Index = n + 1
-          Start = parseTimestamp m.Groups["s"].Value
-          End = parseTimestamp m.Groups["e"].Value
+          Start = time "s"
+          End = time "e"
           Settings = m.Groups["rest"].Value.Trim()
           Text = lines[ti + 1 .. stop - 1] |> Array.filter (fun l -> l.Trim().Length > 0) |> String.concat "\n" })
     |> List.ofArray
@@ -173,7 +179,13 @@ let decode (fallbackEncoding: string) (bytes: byte[]) : string * string =
             strictUtf8.GetString bytes, "utf-8"
         with :? DecoderFallbackException ->
             Encoding.RegisterProvider CodePagesEncodingProvider.Instance
-            let enc = Encoding.GetEncoding fallbackEncoding
+
+            let enc =
+                try
+                    Encoding.GetEncoding fallbackEncoding
+                with :? ArgumentException ->
+                    raise (SubtitleParseError $"unknown encoding '{fallbackEncoding}'")
+
             enc.GetString bytes, enc.WebName
 
 let parse (format: Format) (text: string) =
