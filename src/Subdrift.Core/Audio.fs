@@ -12,22 +12,31 @@ exception AudioError of string
 /// A first-order pre-emphasis filter tilts the spectrum towards the voice band
 /// so low-frequency rumble and music beds weigh less than speech.
 type FrameEnergy(sampleRate: int) =
-    let hop = max 1 (sampleRate / int Rate)
     let energies = ResizeArray<float>()
     let mutable prev = 0.0
     let mutable acc = 0.0
     let mutable count = 0
+    let mutable total = 0L
+
+    // At 22050 Hz a frame is 220.5 samples. Rounding it would shorten every frame
+    // and drift by 16 s over a 2-hour film, so boundaries come from the total.
+    let boundary (frame: int) =
+        max (int64 frame) (int64 frame * int64 sampleRate / int64 Rate)
+
+    let mutable next = boundary 1
 
     member _.Push(sample: float) =
         let y = sample - 0.97 * prev
         prev <- sample
         acc <- acc + y * y
         count <- count + 1
+        total <- total + 1L
 
-        if count = hop then
-            energies.Add(log10 (acc / float hop + 1e-10))
+        if total = next then
+            energies.Add(log10 (acc / float count + 1e-10))
             acc <- 0.0
             count <- 0
+            next <- boundary (energies.Count + 1)
 
     member _.Energies = energies.ToArray()
 
@@ -109,6 +118,9 @@ let private readFormat (r: BinaryReader) (size: int) =
 
     r.ReadBytes(size - consumed) |> ignore
 
+    if channels = 0 || rate < int Rate then
+        raise (AudioError $"broken WAV header: {channels} channels at {rate} Hz")
+
     if tag <> 1 && tag <> 3 then
         raise (AudioError $"unsupported WAV encoding (format tag {tag}); convert to PCM or install ffmpeg")
 
@@ -155,7 +167,7 @@ let wavEnergies (stream: Stream) : float[] =
         let size = r.ReadInt32()
 
         match id, fmt with
-        | "fmt ", _ -> fmt <- Some(readFormat r size)
+        | "fmt ", _ when size >= 16 -> fmt <- Some(readFormat r size)
         | "data", Some f ->
             let read = sampleReader f
             let energy = FrameEnergy f.SampleRate
@@ -178,6 +190,7 @@ let wavEnergies (stream: Stream) : float[] =
 
             result <- Some energy.Energies
         | "data", None -> raise (AudioError "WAV data chunk before fmt chunk")
+        | _ when size < 0 -> raise (AudioError $"broken WAV file: chunk '{id}' has a negative size")
         | _ -> r.ReadBytes(size + (size &&& 1)) |> ignore
 
     result.Value
@@ -185,10 +198,12 @@ let wavEnergies (stream: Stream) : float[] =
 // ---------------------------------------------------------------- ffmpeg
 
 /// Decodes any container ffmpeg understands to 16 kHz mono PCM and measures it.
+/// Raw PCM carries no timestamps, so `aresample` fills with silence where the audio
+/// starts after the video or has a gap. Without it everything after that is early.
 let ffmpegEnergies (ffmpeg: string) (path: string) : float[] =
     let psi = ProcessStartInfo(ffmpeg)
 
-    for a in [ "-nostdin"; "-v"; "error"; "-i"; path; "-vn"; "-ac"; "1"; "-ar"; "16000"; "-f"; "s16le"; "-" ] do
+    for a in [ "-nostdin"; "-v"; "error"; "-i"; path; "-vn"; "-af"; "aresample=async=1:first_pts=0"; "-ac"; "1"; "-ar"; "16000"; "-f"; "s16le"; "-" ] do
         psi.ArgumentList.Add a
 
     psi.RedirectStandardOutput <- true
@@ -241,5 +256,8 @@ let activityOfMedia (ffmpeg: string) (vad: VadOptions) (path: string) : Activity
             wavEnergies (new BufferedStream(fs, 1 <<< 16))
         else
             ffmpegEnergies ffmpeg path
+
+    if energies.Length = 0 then
+        raise (AudioError $"no audio in '{path}'")
 
     detectSpeech vad energies

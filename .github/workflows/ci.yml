@@ -43,6 +43,11 @@ jobs:
           ffmpeg -v error -i e2e/movie.wav -c:a libopus e2e/movie.opus
           dotnet run -c Release --project src/Subdrift.Cli -- sync e2e/movie.es.srt e2e/movie.opus --json -o e2e/out.srt | tee result.json
           python3 -c "import json; r=json.load(open('result.json')); assert r['coverageAfter'] > 0.9, r"
+      - name: Keep the delay of an audio track that starts 2 s into the video
+        run: |
+          ffmpeg -v error -f lavfi -i color=c=black:s=64x64:r=5:d=302 -itsoffset 2 -i e2e/movie.wav -map 0:v -map 1:a -c:a aac e2e/late.mkv
+          dotnet run -c Release --project src/Subdrift.Cli -- sync e2e/movie.en.srt e2e/late.mkv --json -o e2e/late.srt | tee late.json
+          python3 -c "import json; r=json.load(open('late.json')); assert abs(r['offset'] - 2) < 0.1, r"
 
   docker:
     runs-on: ubuntu-latest
