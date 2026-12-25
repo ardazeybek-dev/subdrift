@@ -79,6 +79,35 @@ let ``aligns against audio through the WAV decoder and VAD`` () =
     finally
         File.Delete wav
 
+[<Theory>]
+[<InlineData(8000)>]
+[<InlineData(11025)>]
+[<InlineData(22050)>]
+[<InlineData(44100)>]
+[<InlineData(48000)>]
+let ``frames last 10 ms at every sample rate`` (rate: int) =
+    let energy = Audio.FrameEnergy rate
+    // One loud second, 50 seconds in.
+    for i in 0 .. 60 * rate - 1 do
+        energy.Push(if i / rate = 50 && i % 2 = 0 then 0.5 else 0.0)
+
+    Assert.Equal(6000, energy.Energies.Length)
+    Assert.Equal(5000, energy.Energies |> Array.findIndex (fun e -> e > -3.0))
+
+[<Fact>]
+let ``a broken WAV chunk size is an error, not a crash`` () =
+    let bytes = Array.concat [ "RIFF"B; Array.zeroCreate 4; "WAVELIST"B; [| 0xF0uy; 0xFFuy; 0xFFuy; 0xFFuy |] ]
+
+    Assert.Throws<Audio.AudioError>(fun () -> Audio.wavEnergies (new MemoryStream(bytes)) |> ignore)
+    |> ignore
+
+[<Fact>]
+let ``cues without a duration cannot be aligned`` () =
+    let cues = truth |> List.map (fun c -> { c with End = c.Start })
+
+    Assert.Throws<SubtitleParseError>(fun () -> Align.align Align.defaults reference cues |> ignore)
+    |> ignore
+
 [<Fact>]
 let ``report embeds data and escapes closing script tags`` () =
     let cues = [ { Index = 1; Start = 1.0; End = 2.0; Settings = ""; Text = "</script><b>x</b>" } ]
