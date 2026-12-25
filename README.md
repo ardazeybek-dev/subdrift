@@ -128,7 +128,7 @@ flowchart LR
 2. **Global search.** The broken subtitle becomes a 0/1 indicator. For each framerate ratio (23.976 / 24 / 25 / 29.97 / 30 in every direction) its correlation with the reference is computed for every lag at once: `IFFT(FFT(ref) · conj(FFT(sub)))`. The score is *the share of subtitle time that lands on speech*. Silence pulls it down, so a subtitle cannot cheat by covering everything.
 3. **Near-tie re-ranking.** 25→24 and 25→23.976 differ by only 0.1 %. Every candidate within two points of the best is refined in full, and the best final result wins.
 4. **Scene cuts.** A Viterbi pass runs over the cues. The states are extra shifts of ±60 s at 10 ms steps. Staying on the same shift is free; jumping costs `split-penalty` seconds of matched speech. Prefix sums make each cue's score O(1), so one pass is `O(cues × states)`.
-5. **Sanitize.** Overlaps created at segment boundaries are trimmed, and cues pushed before 0:00 are dropped.
+5. **Sanitize.** Overlaps created at segment boundaries are trimmed, and cues pushed before 0:00 are dropped. Cues that overlapped in the original (two speakers at once) stay as they were, and WebVTT styles and positions are kept.
 
 On a 2-hour, 1239-cue film with a PAL conversion and a 12 s cut, alignment against a subtitle reference takes about 2 s and goes from 43.6 % to 99.9 % of subtitle time on speech.
 

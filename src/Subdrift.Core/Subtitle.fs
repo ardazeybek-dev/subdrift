@@ -11,6 +11,9 @@ type Cue =
     { Index: int
       Start: float
       End: float
+      /// What follows the times on the timing line: WebVTT cue settings such as
+      /// `align:start line:0`, or the rare SRT `X1:… Y2:…` coordinates.
+      Settings: string
       Text: string }
 
     member c.Duration = c.End - c.Start
@@ -22,6 +25,8 @@ type Format =
 type Document =
     { Cues: Cue list
       Format: Format
+      /// WebVTT STYLE and REGION blocks, kept as they are.
+      Preamble: string list
       /// Name of the text encoding the file was decoded with (for diagnostics).
       Encoding: string }
 
@@ -70,33 +75,60 @@ let private splitBlocks (text: string) =
     let normalized = text.Replace("\r\n", "\n").Replace('\r', '\n')
     Regex.Split(normalized, @"\n\s*\n") |> Array.filter (fun b -> b.Trim().Length > 0)
 
-let private parseBlocks (blocks: string seq) : Cue list =
-    blocks
-    |> Seq.choose (fun block ->
-        let lines = block.Split('\n') |> Array.map (fun l -> l.TrimEnd())
-        // The timing line is the first line containing "-->"; anything before it is an id.
-        match lines |> Array.tryFindIndex (fun l -> l.Contains("-->")) with
-        | None -> None
-        | Some ti ->
-            let m = timeRegex.Match(lines[ti])
+/// Finds cues by their timing lines, not by blank lines: files in the wild miss
+/// the blank line between two cues or have one inside a cue's text.
+let private parseCues (text: string) : Cue list =
+    let lines =
+        text.TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n').Split('\n')
+        |> Array.map (fun l -> l.TrimEnd())
 
-            if not m.Success then
-                raise (SubtitleParseError $"bad timing line '{lines[ti]}'")
+    let blank i = i < 0 || lines[i].Trim().Length = 0
+    let isNumber (l: string) = l.Trim().Length > 0 && l.Trim() |> Seq.forall Char.IsAsciiDigit
 
-            let text = lines[ti + 1 ..] |> String.concat "\n"
+    let timings =
+        [| for i in 0 .. lines.Length - 1 do
+               if lines[i].Contains("-->") then
+                   let m = timeRegex.Match(lines[i])
 
-            Some
-                { Index = 0
-                  Start = parseTimestamp m.Groups["s"].Value
-                  End = parseTimestamp m.Groups["e"].Value
-                  Text = text.Trim('\n') })
-    |> Seq.mapi (fun i c -> { c with Index = i + 1 })
-    |> List.ofSeq
+                   if m.Success then
+                       i, m
+                   elif blank (i - 1) || isNumber lines[i - 1] then
+                       // Where a cue should start; elsewhere "-->" is ordinary text.
+                       raise (SubtitleParseError $"bad timing line '{lines[i]}'") |]
+
+    timings
+    |> Array.mapi (fun n (ti, m) ->
+        let stop =
+            if n + 1 = timings.Length then
+                lines.Length
+            else
+                // The line above the next timing line is that cue's id, if it has one.
+                let next = fst timings[n + 1]
+                let hasId = next - 1 > ti && (isNumber lines[next - 1] || (not (blank (next - 1)) && blank (next - 2)))
+                if hasId then next - 1 else next
+
+        { Index = n + 1
+          Start = parseTimestamp m.Groups["s"].Value
+          End = parseTimestamp m.Groups["e"].Value
+          Settings = m.Groups["rest"].Value.Trim()
+          Text = lines[ti + 1 .. stop - 1] |> Array.filter (fun l -> l.Trim().Length > 0) |> String.concat "\n" })
+    |> List.ofArray
 
 /// Parses SRT text.
-let parseSrt (text: string) : Cue list = splitBlocks text |> parseBlocks
+let parseSrt (text: string) : Cue list = parseCues text
 
-/// Parses WebVTT text. NOTE / STYLE / REGION blocks are skipped.
+let private startsWithWord (word: string) (block: string) =
+    let t = block.TrimStart()
+    t.StartsWith word && (t.Length = word.Length || Char.IsWhiteSpace t[word.Length])
+
+/// STYLE and REGION blocks of a WebVTT file: cue settings refer to them.
+let vttPreamble (text: string) : string list =
+    splitBlocks text
+    |> Array.filter (fun b -> startsWithWord "STYLE" b || startsWithWord "REGION" b)
+    |> Array.map (fun b -> b.Trim())
+    |> List.ofArray
+
+/// Parses WebVTT text. NOTE / STYLE / REGION blocks are not cues.
 let parseVtt (text: string) : Cue list =
     let blocks = splitBlocks text
 
@@ -106,9 +138,10 @@ let parseVtt (text: string) : Cue list =
     blocks
     |> Seq.skip 1
     |> Seq.filter (fun b ->
-        let t = b.TrimStart()
-        not (t.StartsWith("NOTE") || t.StartsWith("STYLE") || t.StartsWith("REGION")))
-    |> parseBlocks
+        not (startsWithWord "NOTE" b || startsWithWord "STYLE" b || startsWithWord "REGION" b))
+    |> Seq.collect parseCues
+    |> Seq.mapi (fun i c -> { c with Index = i + 1 })
+    |> List.ofSeq
 
 let formatOfPath (path: string) =
     match Path.GetExtension(path).ToLowerInvariant() with
@@ -157,10 +190,18 @@ let load (fallbackEncoding: string) (path: string) : Document =
     if cues.IsEmpty then
         raise (SubtitleParseError $"no cues found in '{path}'")
 
-    { Cues = cues; Format = format; Encoding = enc }
+    { Cues = cues
+      Format = format
+      Preamble = (if format = Vtt then vttPreamble text else [])
+      Encoding = enc }
 
 let render (format: Format) (cues: Cue list) : string =
     let sb = StringBuilder()
+
+    // SRT coordinates mean nothing in WebVTT and the other way round.
+    let settings (c: Cue) =
+        let isSrt = c.Settings.StartsWith("X1:", StringComparison.OrdinalIgnoreCase)
+        if c.Settings <> "" && isSrt = (format = Srt) then " " + c.Settings else ""
 
     match format with
     | Srt ->
@@ -172,6 +213,7 @@ let render (format: Format) (cues: Cue list) : string =
                 .Append(formatTimestamp ',' c.Start)
                 .Append(" --> ")
                 .Append(formatTimestamp ',' c.End)
+                .Append(settings c)
                 .Append('\n')
                 .Append(c.Text)
                 .Append("\n\n")
@@ -185,6 +227,7 @@ let render (format: Format) (cues: Cue list) : string =
                 .Append(formatTimestamp '.' c.Start)
                 .Append(" --> ")
                 .Append(formatTimestamp '.' c.End)
+                .Append(settings c)
                 .Append('\n')
                 .Append(c.Text)
                 .Append("\n\n")
@@ -196,6 +239,15 @@ let render (format: Format) (cues: Cue list) : string =
 let save (path: string) (cues: Cue list) =
     File.WriteAllText(path, render (formatOfPath path) cues, UTF8Encoding(false))
 
+/// Like `save`, and carries over the styles of the document the cues came from.
+let saveFrom (source: Document) (path: string) (cues: Cue list) =
+    match formatOfPath path, source.Preamble with
+    | Vtt, (_ :: _ as blocks) ->
+        let header = "WEBVTT\n\n"
+        let styles = blocks |> List.map (fun b -> b + "\n\n") |> String.concat ""
+        File.WriteAllText(path, header + styles + (render Vtt cues).Substring header.Length, UTF8Encoding(false))
+    | _ -> save path cues
+
 /// Applies `t -> scale * t + offset` to every cue.
 let transform (scale: float) (offset: float) (cues: Cue list) =
     cues
@@ -206,18 +258,31 @@ let transform (scale: float) (offset: float) (cues: Cue list) =
 
 /// Repairs what a piecewise shift can break: negative times and overlaps at
 /// segment boundaries. Cues pushed entirely before zero are dropped.
-let sanitize (cues: Cue list) =
+/// Cues that already overlapped in `original` (two speakers, a sign plus a line)
+/// are left alone.
+let sanitize (original: Cue list) (shifted: Cue list) =
     let sorted =
-        cues
-        |> List.filter (fun c -> c.End > 0.0)
-        |> List.map (fun c -> { c with Start = max 0.0 c.Start })
-        |> List.sortBy (fun c -> c.Start)
+        List.zip original shifted
+        |> List.filter (fun (_, c) -> c.End > 0.0)
+        |> List.map (fun (o, c) -> o, { c with Start = max 0.0 c.Start })
+        |> List.sortBy (fun (_, c) -> c.Start)
         |> Array.ofList
 
-    for i in 0 .. sorted.Length - 2 do
-        let a, b = sorted[i], sorted[i + 1]
+    let overlapped (a: Cue) (b: Cue) = a.End > b.Start && b.End > a.Start
 
-        if a.End > b.Start then
-            sorted[i] <- { a with End = max (a.Start + 0.05) (b.Start - 0.001) }
+    sorted
+    |> Array.mapi (fun i (o, c) ->
+        let mutable stop = c.End
+        let mutable j = i + 1
 
-    sorted |> Array.mapi (fun i c -> { c with Index = i + 1 }) |> List.ofArray
+        while j < sorted.Length && (snd sorted[j]).Start < stop do
+            let nextOriginal, next = sorted[j]
+
+            if not (overlapped o nextOriginal) then
+                stop <- max (c.Start + 0.05) (next.Start - 0.001)
+                j <- sorted.Length
+            else
+                j <- j + 1
+
+        { c with Index = i + 1; End = stop })
+    |> List.ofArray

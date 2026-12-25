@@ -110,7 +110,7 @@ let runSync (req: SyncRequest) =
 
     let result = Align.align req.Options activity doc.Cues
     Term.step "aligned" $"{sw.ElapsedMilliseconds} ms"
-    Subtitle.save req.Output result.Aligned
+    Subtitle.saveFrom doc req.Output result.Aligned
 
     req.Report
     |> Option.iter (fun path ->
@@ -207,7 +207,7 @@ let private shiftCommand (settings: Settings) (pos: string list) (flags: Map<str
         let by = parseFloat "seconds" seconds
         let doc = load settings.FallbackEncoding sub
         let out = flag flags [ "-o"; "--output" ] |> Option.defaultValue (defaultOutput sub)
-        save out (doc.Cues |> transform 1.0 by |> sanitize)
+        saveFrom doc out (doc.Cues |> transform 1.0 by |> sanitize doc.Cues)
         Term.row "shifted" (Term.signed by)
         Term.row "written" (Term.teal out)
     | _ -> raise (UsageError "shift needs <subtitle> and <seconds>")

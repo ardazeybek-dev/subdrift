@@ -58,6 +58,7 @@ let cues (seed: int) (duration: float) (spanishText: bool) : Cue list =
                 { Index = i
                   Start = t
                   End = t + len
+                  Settings = ""
                   Text = lines[(i - 1) % lines.Length] }
 
             let gap = if rng.NextDouble() < 0.08 then range 8.0 20.0 else range 0.3 4.5

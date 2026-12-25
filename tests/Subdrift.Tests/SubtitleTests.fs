@@ -65,12 +65,60 @@ let ``decode strips a UTF-8 BOM`` () =
 [<Fact>]
 let ``sanitize removes overlaps and drops cues before zero`` () =
     let cues =
-        [ { Index = 1; Start = -5.0; End = -1.0; Text = "gone" }
-          { Index = 2; Start = -0.5; End = 2.0; Text = "a" }
-          { Index = 3; Start = 1.5; End = 3.0; Text = "b" } ]
+        [ { Index = 1; Start = -5.0; End = -1.0; Settings = ""; Text = "gone" }
+          { Index = 2; Start = -0.5; End = 2.0; Settings = ""; Text = "a" }
+          { Index = 3; Start = 1.5; End = 3.0; Settings = ""; Text = "b" } ]
 
-    let out = sanitize cues
+    let original = [ for i, c in List.indexed cues -> { c with Start = float i * 10.0; End = float i * 10.0 + 4.0 } ]
+    let out = sanitize original cues
     Assert.Equal(2, out.Length)
     Assert.Equal(0.0, out[0].Start)
     Assert.True(out[0].End <= out[1].Start)
     Assert.Equal<int list>([ 1; 2 ], out |> List.map (fun c -> c.Index))
+
+// Black-box checks: file in, shifted by one second, file out.
+let private shifted (format: Format) (text: string) =
+    let before = parse format text
+    before |> transform 1.0 1.0 |> sanitize before |> render format
+
+[<Fact>]
+let ``two speakers on screen together both stay readable`` () =
+    let text = "1\n00:00:01,000 --> 00:00:03,000\nTop\n\n2\n00:00:01,000 --> 00:00:03,000\nBottom\n"
+    let out = shifted Srt text |> parseSrt
+    Assert.All(out, fun c -> Assert.Equal(2.0, c.Duration, 3))
+
+[<Fact>]
+let ``WebVTT cue settings survive`` () =
+    let text = "WEBVTT\n\n00:01.000 --> 00:02.000 align:start line:0\nHi\n"
+    Assert.Contains("00:00:03.000 align:start line:0\nHi", shifted Vtt text)
+
+[<Fact>]
+let ``a missing blank line does not swallow the next cue`` () =
+    let text = "1\n00:00:01,000 --> 00:00:02,000\nOne\n2\n00:00:03,000 --> 00:00:04,000\nTwo\n"
+    Assert.Equal<string list>([ "One"; "Two" ], parseSrt text |> List.map (fun c -> c.Text))
+
+[<Fact>]
+let ``a blank line inside a cue does not lose the rest of its text`` () =
+    let text = "1\n00:00:01,000 --> 00:00:02,000\nOne\n\nstill one\n\n2\n00:00:03,000 --> 00:00:04,000\nTwo\n"
+    Assert.Equal<string list>([ "One\nstill one"; "Two" ], parseSrt text |> List.map (fun c -> c.Text))
+
+[<Fact>]
+let ``WebVTT styles are carried over, SRT gets no WebVTT settings`` () =
+    let dir = System.IO.Directory.CreateTempSubdirectory().FullName
+    let file name = System.IO.Path.Combine(dir, name)
+    let style = "STYLE\n::cue(.a) { color: red }"
+    System.IO.File.WriteAllText(file "in.vtt", $"WEBVTT\n\n{style}\n\n00:01.000 --> 00:02.000 line:0\nHi\n")
+    let doc = load "windows-1252" (file "in.vtt")
+    saveFrom doc (file "out.vtt") doc.Cues
+    saveFrom doc (file "out.srt") doc.Cues
+    let vtt = System.IO.File.ReadAllText(file "out.vtt")
+    Assert.StartsWith($"WEBVTT\n\n{style}\n\n00:00:01.000", vtt)
+    Assert.Equal<Cue list>(doc.Cues, (load "windows-1252" (file "out.vtt")).Cues)
+    Assert.DoesNotContain("line:0", System.IO.File.ReadAllText(file "out.srt"))
+    System.IO.Directory.Delete(dir, true)
+
+[<Fact>]
+let ``an arrow in the text is text, a broken timing line is an error`` () =
+    let text = "1\n00:00:01,000 --> 00:00:02,000\nLine\nA --> B\n"
+    Assert.Equal("Line\nA --> B", (parseSrt text).Head.Text)
+    Assert.Throws<SubtitleParseError>(fun () -> parseSrt "1\n00:0x:01 --> 00:00:02,000\nHi\n" |> ignore) |> ignore

@@ -207,7 +207,7 @@ let align (opts: Options) (reference: Activity) (cues: Cue list) : Result =
                     Shift = 0.0 } ],
                 global'
 
-        let sanitized = sanitize (List.ofArray aligned)
+        let sanitized = sanitize cues (List.ofArray aligned)
         // Each extra segment must pay for itself.
         let score = coverage reference sanitized - 0.002 * float (segments.Length - 1)
         score, segments, aligned, sanitized

@@ -81,7 +81,7 @@ let ``aligns against audio through the WAV decoder and VAD`` () =
 
 [<Fact>]
 let ``report embeds data and escapes closing script tags`` () =
-    let cues = [ { Index = 1; Start = 1.0; End = 2.0; Text = "</script><b>x</b>" } ]
+    let cues = [ { Index = 1; Start = 1.0; End = 2.0; Settings = ""; Text = "</script><b>x</b>" } ]
     let r = Align.align Align.defaults (Signal.activityFromCues cues) cues
 
     let html =
